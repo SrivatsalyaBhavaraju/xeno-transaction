@@ -109,7 +109,7 @@ with preview_tab:
         st.dataframe(data.head(10))
 
         st.subheader("Column mapping")
-        st.caption("Auto-detected from the headers. Correct any that are wrong.")
+        st.caption("Auto-detected from header names and sample values. Correct any that are wrong.")
         options = ["(none)"] + list(data.columns)
         selectors = st.columns(3)
         updated_map = {}
@@ -160,6 +160,13 @@ with insights_tab:
         st.info("Run validation first (tab 2).")
     else:
         insight = st.session_state.insights
+        st.subheader("Intelligent Analysis Engine")
+        st.caption("Deterministic pattern analysis over the validation results (rule-based, no external model).")
+        if insight.get("patterns"):
+            for observation in insight["patterns"]:
+                st.markdown(f"- {observation}")
+        st.divider()
+
         st.subheader("Validation summary")
         st.text(insights.build_summary_text(insight))
 
