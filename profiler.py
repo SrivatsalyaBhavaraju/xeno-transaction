@@ -1,33 +1,33 @@
 """
-profiler.py - inspect an uploaded dataset BEFORE validation.
+profiler.py - inspect an uploaded dataset before validation.
 
-Produces the dataset's shape (rows, nulls, distinct counts) and a best-guess
-column mapping. This feeds both the column-confirmation UI and the recommender.
+Column roles are detected using two signals: the header name (synonyms) first,
+and - when the header is unfamiliar - the actual values in the column. This lets
+the platform handle datasets whose headers do not match the expected names.
 """
 import re
+from datetime import datetime
 
 import pandas as pd
 
 import rules as R
 
 
-def _norm(text: str) -> str:
+def _norm(text):
     """Lower-case and strip non-alphanumerics for fuzzy header matching."""
     return re.sub(r"[^a-z0-9]", "", str(text).lower())
 
 
-def auto_detect_columns(df: pd.DataFrame) -> dict:
-    """Map each logical role -> an actual column name (or None) using synonyms."""
+def detect_by_header(df):
+    """Map each role to a column using header-name synonyms."""
     norm_to_actual = {_norm(c): c for c in df.columns}
     mapping = {}
     for role, synonyms in R.COLUMN_SYNONYMS.items():
         found = None
-        # 1) exact normalized match
         for syn in synonyms:
             if _norm(syn) in norm_to_actual:
                 found = norm_to_actual[_norm(syn)]
                 break
-        # 2) substring match (e.g. header "customer_phone" contains "phone")
         if not found:
             for norm_col, actual in norm_to_actual.items():
                 if any(_norm(syn) in norm_col for syn in synonyms):
@@ -37,9 +37,96 @@ def auto_detect_columns(df: pd.DataFrame) -> dict:
     return mapping
 
 
-def profile_dataframe(df: pd.DataFrame) -> dict:
-    """Return a profile dict describing the dataset's shape and detected columns."""
-    column_map = auto_detect_columns(df)
+def _sample(series, n=50):
+    values = [str(v).strip() for v in series.tolist() if str(v).strip().lower() not in ("", "nan")]
+    return values[:n]
+
+
+def _frac(values, predicate):
+    if not values:
+        return 0.0
+    return sum(1 for v in values if predicate(v)) / len(values)
+
+
+def _is_phone(v):
+    digits = re.sub(r"\D", "", v)
+    return 7 <= len(digits) <= 15 and len(digits) / max(len(v), 1) >= 0.5
+
+
+def _is_date(v):
+    for fmt in R.ALLOWED_DATETIME_FORMATS:
+        try:
+            datetime.strptime(v, fmt)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _is_float(v):
+    try:
+        float(v.replace(",", ""))
+        return True
+    except ValueError:
+        return False
+
+
+def _is_country(v):
+    key = v.strip().lower()
+    return key in R.COUNTRY_NAME_TO_ISO or (len(key) == 2 and key.upper() in R.DEFAULT_COUNTRY_PHONE_RULES)
+
+
+def _is_payment(v):
+    norm = re.sub(r"[\s\-]+", "_", v.strip().lower())
+    return norm in {m.lower() for m in R.ALLOWED_PAYMENT_MODES}
+
+
+def detect_by_values(df, role, candidates):
+    """Score each candidate column for a role by examining its values."""
+    best, best_score = None, 0.0
+    for col in candidates:
+        values = _sample(df[col])
+        if not values:
+            continue
+        if role == "phone":
+            score = _frac(values, _is_phone)
+        elif role == "datetime":
+            score = _frac(values, _is_date)
+        elif role == "amount":
+            # weight toward columns with decimal points so integer IDs are not picked
+            score = _frac(values, _is_float) * (0.5 + 0.5 * _frac(values, lambda v: "." in v))
+        elif role == "country":
+            score = _frac(values, _is_country)
+        elif role == "payment_mode":
+            score = _frac(values, _is_payment)
+        elif role == "order_id":
+            distinct = df[col].nunique() / max(len(df), 1)
+            score = distinct if distinct >= 0.9 else 0.0
+        else:
+            score = 0.0
+        if score > best_score:
+            best, best_score = col, score
+    return best if best_score >= 0.6 else None
+
+
+def detect_columns(df):
+    """Header detection first, then fill any unmapped roles from the values."""
+    mapping = detect_by_header(df)
+    used = {c for c in mapping.values() if c}
+    for role in ["country", "payment_mode", "datetime", "phone", "amount", "order_id"]:
+        if mapping.get(role):
+            continue
+        candidates = [c for c in df.columns if c not in used]
+        found = detect_by_values(df, role, candidates)
+        if found:
+            mapping[role] = found
+            used.add(found)
+    return mapping
+
+
+def profile_dataframe(df):
+    """Return a profile describing the dataset shape and detected columns."""
+    column_map = detect_columns(df)
 
     null_rates = {
         col: round(float(df[col].isna().mean() + (df[col].astype(str).str.strip() == "").mean()), 3)
