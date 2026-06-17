@@ -44,17 +44,62 @@ def compute_insights(annotated: pd.DataFrame, config: dict) -> dict:
         errors_by_country = {k: int(v) for k, v in errors_by_country.items()}
 
     top_cause = next(iter(cat_counts), None)
-
     actions = [ACTION_FOR_CATEGORY[c] for c in cat_counts if c in ACTION_FOR_CATEGORY]
+
+    # Pattern detection: turn the raw counts into analytical observations.
+    total_errors = sum(cat_counts.values()) or 1
+    top_share = (cat_counts[top_cause] / total_errors) if top_cause else 0.0
+    if errors_by_country:
+        worst_country, worst_n = max(errors_by_country.items(), key=lambda x: x[1])
+    else:
+        worst_country, worst_n = None, 0
+    country_share = (worst_n / invalid) if invalid else 0.0
+    ratio = (invalid / total) if total else 0.0
+
+    patterns = []
+    if invalid == 0:
+        patterns.append("All rows passed validation; no data-quality issues detected.")
+    else:
+        if top_cause and top_share >= 0.5:
+            patterns.append(
+                f"{round(top_share * 100)}% of all failures are '{top_cause}' issues, "
+                "pointing to a single dominant data-quality problem."
+            )
+        elif top_cause:
+            patterns.append(
+                f"Failures are spread across several checks; the largest single cause is '{top_cause}'."
+            )
+        if worst_country and country_share >= 0.4:
+            patterns.append(
+                f"{round(country_share * 100)}% of invalid rows come from {worst_country}, "
+                "which suggests a region-specific formatting issue rather than a random one."
+            )
+        elif worst_country:
+            patterns.append(
+                f"The most affected region is {worst_country} ({worst_n} invalid rows), "
+                "though failures are spread across regions."
+            )
+        if ratio >= 0.2:
+            patterns.append(
+                f"A high {round(ratio * 100)}% of the dataset is invalid; fixing the issues "
+                "at the source before import is recommended."
+            )
+        elif ratio <= 0.05:
+            patterns.append(
+                f"Only {round(ratio * 100)}% of rows are invalid; these look like isolated "
+                "outliers rather than a systemic problem."
+            )
 
     return {
         "total_rows": total,
         "valid_rows": valid,
         "invalid_rows": invalid,
-        "invalid_ratio": round(invalid / total, 3) if total else 0.0,
+        "invalid_ratio": round(ratio, 3),
         "error_breakdown": cat_counts,
         "errors_by_country": errors_by_country,
         "top_cause": top_cause,
+        "top_cause_share": round(top_share, 3),
+        "patterns": patterns,
         "recommended_actions": actions,
     }
 
